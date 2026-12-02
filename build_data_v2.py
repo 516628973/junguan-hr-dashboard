@@ -268,8 +268,17 @@ print("近期待办: 待入职%d 转正%d 待离职%d 合同到期%d" % (len(tas
 # 明细表排序：在职(含待离职)组在前、离职组在后；组内按入职日期从早到晚（升序）
 _rows_sorted = sorted(PEOPLE, key=lambda p: p["hire"] or "")
 _rows_sorted = sorted(_rows_sorted, key=lambda p: 0 if p["status"] in ("在职", "待离职") else 1)
+
+# 快照口径：以北京时间（UTC+8）的取数时刻为准。Actions runner 默认 UTC，
+# 直接用 date.today() 在 09:00/21:00 边界容易与北京时间错一天，故显式换算。
+_TZ8 = _dt.timezone(_dt.timedelta(hours=8))
+_now = _dt.datetime.now(_TZ8)
+_snapshot_date = _now.strftime("%Y-%m-%d")
+_built_at = _now.strftime("%Y-%m-%d %H:%M:%S")
+
 result = {
-    "snapshot": _dt.date.today().strftime("%Y-%m-%d"),
+    "snapshot": _snapshot_date,
+    "built_at": _built_at,
     "source": "金山文档《均冠花名册》在线文档（webhook 实时取数）",
     "total_active": len(active), "total_pending": len(pending), "total_register": len(PEOPLE),
     "dept1_count": len(dept1_active),

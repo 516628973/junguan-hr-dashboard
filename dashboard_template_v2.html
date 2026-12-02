@@ -210,8 +210,20 @@
   }
   loadState();
 
-  document.getElementById('metaLine').textContent =
-    '数据快照：' + D.snapshot + ' ｜ 数据来源：' + D.source + ' ｜ 生成日期：' + new Date().toLocaleDateString('zh-CN');
+  // 头部：区分「数据快照日」（源数据口径）与「页面生成时间」（构建时刻）
+  // 陈旧度提示：若页面已超过 36 小时未重建，明确警示，避免"看起来是今天生成"的误导
+  var _metaDate = D.snapshot || '-';
+  var _builtAt = D.built_at || '';
+  var _ageH = -1;
+  if (_builtAt) {
+    var _bt = new Date(_builtAt.replace(/-/g, '/'));
+    if (!isNaN(_bt)) _ageH = (Date.now() - _bt.getTime()) / 3600000;
+  }
+  var _stale = _ageH >= 36;
+  var _metaEl = document.getElementById('metaLine');
+  _metaEl.innerHTML = '数据快照：<strong>' + _metaDate + '</strong> ｜ 数据来源：' + D.source +
+    ' ｜ 页面生成时间：' + (_builtAt ? _builtAt : '未知') +
+    (_stale ? ' <span style="color:#C0504D;font-weight:700;">⚠ 已 ' + Math.floor(_ageH / 24) + ' 天未更新（自动更新可能已中断）</span>' : '');
 
   // ================= 管理摘要 =================
   var A = D.attrition_ytd;

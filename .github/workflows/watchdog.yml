@@ -1,0 +1,102 @@
+# 均冠 HR 看板 · 看门狗（独立于主流水线）
+#
+# 为什么需要它：主流水线 update-dashboard.yml 的定时触发，会被「默认分支 HEAD 提交含
+# skip 标记」静默跳过——GitHub 不产生任何 run 记录，看起来像"定时没跑"，实际是被跳过。
+# 本仓库 11-18 02:51 的保活提交带了 [skip ci]，导致 11-18 ~ 12-02 期间 26 次定时窗口
+# 全部无声丢失，看板快照停在 11-19 而无人察觉。
+#
+# 本看门狗的职责：
+#   1) 检测 main HEAD 是否含 skip 标记 → 用干净消息的提交冲掉它
+#   2) 检测主工作流是否被自动禁用（60 天无活动）→ 重新启用
+#   3) 检测线上看板快照是否过期（超过 40 小时未更新）→ 自动触发一次主流水线
+#
+# 注意：本看门狗自身也是定时任务，理论上同样受 skip 规则影响。但它每 6 小时独立跑一次，
+# 且在 HEAD 被污染时**自己也会被跳过**——所以保留了 workflow_dispatch 人工入口作为最终兜底。
+# 真正的第一道防线是主流水线的保活提交不再带任何 skip 标记。
+name: HR Dashboard Watchdog
+
+on:
+  schedule:
+    - cron: '17 */6 * * *'      # 每 6 小时第 17 分（错开主流水线的 01:00/13:00 UTC）
+  workflow_dispatch:            # 人工兜底入口
+
+permissions:
+  contents: write
+  actions: write
+
+concurrency:
+  group: watchdog
+  cancel-in-progress: true
+
+jobs:
+  check-and-heal:
+    name: 检查并自愈
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: 检出 main
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 1
+
+      - name: 1. 清除 HEAD 的 skip 标记
+        run: |
+          HEAD_MSG=$(git log -1 --pretty=%B)
+          echo "HEAD 提交消息: $HEAD_MSG"
+          if echo "$HEAD_MSG" | grep -qiE '\[skip ci\]|skip ci|\[ci skip\]|\[no ci\]'; then
+            echo "⚠ 检测到 HEAD 含 skip 标记，定时触发会被静默跳过 → 推一个干净消息的提交修复"
+            echo "watchdog clean $(date -u +%Y-%m-%dT%H:%M:%SZ)" > .github/keepalive.txt
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add .github/keepalive.txt
+            git commit -m "chore: 保活时间戳"
+            git push origin HEAD:main
+            echo "CLEANED=1" >> "$GITHUB_ENV"
+          else
+            echo "HEAD 干净，无需处理"
+            echo "CLEANED=0" >> "$GITHUB_ENV"
+          fi
+
+      - name: 2. 检查主工作流状态
+        id: wf
+        run: |
+          API="${{ github.api_url }}/repos/${{ github.repository }}/actions/workflows"
+          curl -s -H "Authorization: Bearer ${{ secrets.GITHUB_TOKEN }}" -H "Accept: application/vnd.github+json" "$API" > wf.json
+          STATE=$(grep -o '"state": *"[a-z_]*"' wf.json | head -1 | sed 's/.*"\([a-z_]*\)"$/\1/')
+          echo "工作流状态: $STATE"
+          if echo "$STATE" | grep -q "disabled"; then
+            echo "⚠ 主工作流已被禁用，重新启用"
+            curl -s -X PUT -H "Authorization: Bearer ${{ secrets.GITHUB_TOKEN }}" -H "Accept: application/vnd.github+json" \
+              "$API/update-dashboard.yml/enable" && echo "已重新启用"
+          fi
+          echo "STATE=$STATE" >> "$GITHUB_ENV"
+
+      - name: 3. 检查线上看板快照是否过期
+        id: stale
+        run: |
+          URL="https://516628973.github.io/junguan-hr-dashboard/index.html"
+          curl -s --max-time 30 "$URL" > live.html
+          SNAP=$(grep -o '"snapshot": *"[0-9-]*"' live.html | head -1 | sed 's/.*"\([0-9-]*\)"/\1/')
+          echo "线上快照: ${SNAP:-未知}"
+          DAYS=""
+          if [ -n "${SNAP:-}" ]; then
+            DAYS=$(( ( $(date -u +%s) - $(date -u -d "$SNAP" +%s) ) / 86400 ))
+            echo "快照已过 ${DAYS} 天"
+          fi
+          echo "DAYS=$DAYS" >> "$GITHUB_ENV"
+
+      - name: 4. 快照过期则触发主流水线
+        if: env.DAYS != '' && env.DAYS != '0' && env.DAYS != '1'
+        run: |
+          echo "⚠ 看板快照已过期 ${DAYS} 天，自动触发主流水线重建"
+          curl -s -X POST -H "Authorization: Bearer ${{ secrets.GITHUB_TOKEN }}" -H "Accept: application/vnd.github+json" \
+            "${{ github.api_url }}/repos/${{ github.repository }}/actions/workflows/update-dashboard.yml/dispatches" \
+            -d '{"ref":"main"}' && echo "触发请求已发送"
+
+      - name: 5. 汇总
+        run: |
+          echo "=== 看门狗检查结果 ==="
+          echo "skip 污染已清理: ${CLEANED:-0}"
+          echo "主工作流状态: ${STATE:-未知}"
+          echo "线上快照滞后天数: ${DAYS:-未知}"

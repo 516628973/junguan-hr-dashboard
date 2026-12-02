@@ -63,11 +63,19 @@ jobs:
 
   # GitHub 规则：默认分支 60 天无 push 会自动禁用定时工作流（本仓库 11-16 就被禁用过）。
   # 每次成功运行后提交一个保活时间戳，重置不活跃计时器，实现自愈。
+  #
+  # ⚠ 提交消息里绝不能出现 [skip ci] / skip ci 等跳过标记：
+  #   默认分支 HEAD 提交含 skip 标记时，GitHub 会静默跳过该仓库所有定时工作流
+  #   （不产生任何 run 记录，极难察觉）。本仓库 11-18 02:51 的保活提交带了 [skip ci]，
+  #   导致 11-18 ~ 12-02 期间 26 次定时窗口全部无声丢失，看板快照停在 11-19。
+  #   本工作流的 push 触发器已限定 paths: sop/**，保活提交只改 .github/keepalive.txt，
+  #   天然不会触发自己，因此无需 [skip ci]。
   keepalive:
     name: 保活提交
     needs: build-and-deploy
     if: needs['build-and-deploy'].result == 'success'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: write
     steps:
@@ -86,6 +94,6 @@ jobs:
           if git diff --cached --quiet; then
             echo "保活文件无变化，跳过提交"
           else
-            git commit -m "chore: 保活时间戳 [skip ci]"
+            git commit -m "chore: 保活时间戳"
             git push origin HEAD:main
           fi
