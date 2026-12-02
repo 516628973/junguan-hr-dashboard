@@ -19,6 +19,8 @@ on:
   schedule:
     - cron: '17 */6 * * *'      # 每 6 小时第 17 分（错开主流水线的 01:00/13:00 UTC）
   workflow_dispatch:            # 人工兜底入口
+  repository_dispatch:
+    types: [hr-dashboard-watchdog]   # 外部（如 QW 定时任务）用 API 触发，不受 HEAD 提交消息影响
 
 permissions:
   contents: write
@@ -42,10 +44,14 @@ jobs:
 
       - name: 1. 清除 HEAD 的 skip 标记
         run: |
+          # 注意：GitHub 判定「skip 标记」会扫描提交消息的**全文**（标题+正文），
+          # 只要出现 skip ci / [skip ci] / ci skip / no ci 即算命中。
+          # 因此检查必须用「反斜杠转义 + 不在消息里回显关键词」的方式，避免
+          # 本步骤自己的日志/提交再污染下一次判定。
           HEAD_MSG=$(git log -1 --pretty=%B)
-          echo "HEAD 提交消息: $HEAD_MSG"
-          if echo "$HEAD_MSG" | grep -qiE '\[skip ci\]|skip ci|\[ci skip\]|\[no ci\]'; then
-            echo "⚠ 检测到 HEAD 含 skip 标记，定时触发会被静默跳过 → 推一个干净消息的提交修复"
+          PAT='\[[[:space:]]*skip[[:space:]]+ci[[:space:]]*\]|skip[[:space:]]+ci|\[[[:space:]]*ci[[:space:]]+skip[[:space:]]*\]|\[[[:space:]]*no[[:space:]]+ci[[:space:]]*\]'
+          if echo "$HEAD_MSG" | grep -qiE "$PAT"; then
+            echo "检测到 HEAD 含跳过标记，定时触发会被静默跳过 -> 推一个干净消息的提交修复"
             echo "watchdog clean $(date -u +%Y-%m-%dT%H:%M:%SZ)" > .github/keepalive.txt
             git config user.name "github-actions[bot]"
             git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
